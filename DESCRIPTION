@@ -1,0 +1,36 @@
+Package: jaspCircularNg
+Type: Package
+Title: NEO JASP Circular Statistics Module (R NG SDK)
+Version: 0.1.0
+Authors@R: person("JASP", "Team", email = "info@jasp-stats.org", role = c("aut", "cre"))
+Description: Complete R Next-Generation port of jaspCircular (Circular
+    Descriptives, Circular One-Sample Tests, and Circular Multiple-Sample Tests)
+    powered by the CRAN circular package, automatic content-addressed step
+    caching, D11 token safety, preserved factor level ordering, and interactive
+    theme-free Vega-Lite v6 Cartesian circular distribution plots.
+License: GPL (>= 3)
+Encoding: UTF-8
+Imports:
+    circular,
+    graphics,
+    grDevices,
+    jaspGraphsNg,
+    jaspNg,
+    jaspStatsNg,
+    stats,
+    utils
+Suggests:
+    jsonlite,
+    testthat
+Config/testthat/edition: 3
+Collate:
+    'common.R'
+    'plots.R'
+    'descriptives.R'
+    'one_sample.R'
+    'multiple_sample.R'
+    'zzz.R'
+Remotes:
+    RensDofferhoff/jaspNg,
+    RensDofferhoff/jaspGraphsNg,
+    RensDofferhoff/jaspStatsNg
