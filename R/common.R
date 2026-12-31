@@ -1,6 +1,6 @@
 # Shared helpers for `jaspCircularNg`:
-# period resolution, angle normalization, CRAN `circular` safe guards,
-# D11-safe data extraction via `jaspNg` CRAN bridge, and report helpers.
+# period resolution, angle normalization, CRAN `circular` safe guards via
+# `jaspNg::jasp_with_sandbox_guards`, D11-safe column extraction, and report helpers.
 
 .CIRC_CONCENTRATION_TOL <- 1e-3
 
@@ -12,12 +12,17 @@
 .CIRC_CITATION_LOCKHART <- "R. A. Lockhart and M. A. Stephens (1985). Tests of Fit for the Von Mises Distribution."
 .CIRC_CITATION_HARRISON <- "D. Harrison, G.K Kanji and R. J. Gadsden (2016). Analysis of Variance for Circular Data."
 
-# Execute an expression with a null graphics device so CRAN `circular` or
-# `graphics::hist` helpers can never leak an `Rplots.pdf` file.
-.circ_with_null_device <- function(expr) {
-  grDevices::pdf(NULL)
-  on.exit(grDevices::dev.off(), add = TRUE)
-  force(expr)
+.circ_clean_vars <- function(x) {
+  v <- as.character(x)
+  v[!is.na(v) & nzchar(v)]
+}
+
+.circ_clean_var <- function(x) {
+  if (!is.null(x) && length(x) > 0L && !is.na(x[1L]) && nzchar(x[1L])) {
+    as.character(x)[1L]
+  } else {
+    ""
+  }
 }
 
 # Resolve QML `(period, customPeriod)` into a positive finite numeric period.
@@ -41,11 +46,7 @@
 # Normalize raw values on `[0, period)` to radians on `[0, 2*pi)`.
 .circ_normalize_angles <- function(x, period) {
   vals <- as.numeric(x)
-  frac <- if (!isTRUE(period == 1)) {
-    (vals %% period) / period
-  } else {
-    vals %% 1
-  }
+  frac <- if (!isTRUE(period == 1)) (vals %% period) / period else vals %% 1
   (frac * 2 * pi) %% (2 * pi)
 }
 
@@ -62,18 +63,16 @@
   )
 }
 
+# Mean resultant length helper (call inside `jaspNg::jasp_with_sandbox_guards`).
+.circ_rho <- function(rad) {
+  as.numeric(circular::rho.circular(.circ_as_circular(rad)))[1L]
+}
+
 # Convert a radian measure on `[0, 2*pi)` back to the original period scale.
 .circ_convert_back_period <- function(val, period) {
   v <- as.numeric(val)[1L]
   if (is.na(v) || !is.finite(v)) return(v)
   (v / (2 * pi)) * period
-}
-
-# Ensure a circular angle is mapped to positive `[0, 2*pi)`.
-.circ_convert_back_2pi <- function(circular_obj) {
-  v <- as.numeric(circular_obj)[1L]
-  if (is.na(v) || !is.finite(v)) return(v)
-  (v + 2 * pi) %% (2 * pi)
 }
 
 # Decode a column storage token (including D11 `_end` tokens) to user display label.
@@ -92,50 +91,77 @@
 
 # Check whether a numeric vector has zero variance (< 2 distinct values).
 .circ_is_zero_variance <- function(x) {
-  if (length(x) < 2L) return(TRUE)
-  all(x == x[1L])
+  length(x) < 2L || all(x == x[1L])
 }
 
-# Extract a single variable (optionally filtered to one split level) using the
-# `jaspNg` CRAN bridge so raw D11 tokens are isolated and factor order is preserved.
-.circ_extract_slice <- function(view, var_col, split_col = NULL, level_val = NULL) {
-  df <- view$to_data_frame(include_row_id = TRUE)
-  has_split <- !is.null(split_col) && nzchar(split_col) && !is.null(level_val)
-  cols <- if (has_split) c(var_col, split_col) else var_col
-
-  amap <- jaspNg::jasp_alias_map(cols, prefix = "c")
+# Extract one numeric column and zero or more factor columns via the `jaspNg` CRAN
+# bridge so D11 `_end` tokens are isolated and factor level order is preserved.
+.circ_extract_columns <- function(view, num_col, fac_cols = character(0), include_row_id = FALSE) {
+  df <- view$to_data_frame(include_row_id = isTRUE(include_row_id))
+  amap <- jaspNg::jasp_alias_map(c(num_col, fac_cols), prefix = "c")
   df_safe <- jaspNg::jasp_rename_to_safe(df, amap)
-  var_safe <- unname(amap$to_safe[[var_col]])
+  num_vals <- jaspNg::jasp_to_numeric(df_safe[[unname(amap$to_safe[[num_col]])]])
 
-  rids <- if ("__row_id" %in% names(df_safe)) {
-    as.integer(df_safe[["__row_id"]])
-  } else {
-    seq_len(nrow(df_safe))
+  factors <- stats::setNames(vector("list", length(fac_cols)), fac_cols)
+  for (fc in fac_cols) {
+    raw_fc <- df_safe[[unname(amap$to_safe[[fc]])]]
+    factors[[fc]] <- jaspNg::jasp_to_factor(raw_fc, levels = jaspNg::jasp_factor_levels(raw_fc))
   }
 
-  raw_vals <- jaspNg::jasp_to_numeric(df_safe[[var_safe]])
+  rids <- if (isTRUE(include_row_id)) {
+    if ("__row_id" %in% names(df_safe)) as.integer(df_safe[["__row_id"]]) else seq_len(nrow(df_safe))
+  } else {
+    NULL
+  }
+
+  list(
+    values  = num_vals,
+    factors = factors,
+    row_ids = rids,
+    has_inf = any(is.infinite(num_vals))
+  )
+}
+
+# Extract a single variable (optionally filtered to one split level).
+.circ_extract_slice <- function(view, var_col, split_col = NULL, level_val = NULL, include_row_id = FALSE) {
+  has_split <- !is.null(split_col) && nzchar(split_col) && !is.null(level_val)
+  ex <- .circ_extract_columns(
+    view, var_col,
+    fac_cols       = if (has_split) split_col else character(0),
+    include_row_id = include_row_id
+  )
+  raw_vals <- ex$values
+  rids <- ex$row_ids
 
   if (has_split) {
-    split_safe <- unname(amap$to_safe[[split_col]])
-    lvls <- jaspNg::jasp_factor_levels(df_safe[[split_safe]])
-    fac <- jaspNg::jasp_to_factor(df_safe[[split_safe]], levels = lvls)
-    fac_chr <- as.character(fac)
+    fac_chr <- as.character(ex$factors[[split_col]])
     keep_lvl <- !is.na(fac_chr) & fac_chr == as.character(level_val)[1L]
     raw_vals <- raw_vals[keep_lvl]
-    rids <- rids[keep_lvl]
+    if (!is.null(rids)) rids <- rids[keep_lvl]
   }
 
   is_miss <- is.na(raw_vals)
-  has_inf <- any(is.infinite(raw_vals))
   valid_mask <- !is_miss
-
   list(
     values    = as.numeric(raw_vals[valid_mask]),
-    row_ids   = as.integer(rids[valid_mask]),
+    row_ids   = if (!is.null(rids)) as.integer(rids[valid_mask]) else NULL,
     n_valid   = as.integer(sum(valid_mask)),
     n_missing = as.integer(sum(is_miss)),
-    has_inf   = isTRUE(has_inf)
+    has_inf   = any(is.infinite(raw_vals))
   )
+}
+
+# Extract a slice and return normalized radians + canonical `circular` object.
+.circ_slice_circular <- function(view, var_col, period_value, split_col = NULL, level_val = NULL) {
+  sl <- .circ_extract_slice(view, var_col, split_col = split_col, level_val = level_val)
+  rad <- .circ_normalize_angles(sl$values, period_value)
+  list(rad = rad, circ = .circ_as_circular(rad), n = length(rad))
+}
+
+# Resolve preserved factor levels for a split column.
+.circ_split_levels <- function(data, split_col) {
+  split_df <- data$select(split_col)$to_data_frame()
+  jaspNg::jasp_factor_levels(split_df[[split_col]])
 }
 
 # Classic concentration guard (mean resultant length too close to 1).
@@ -162,44 +188,27 @@
 }
 
 # Compute circular kernel density estimate via `circular::density.circular`
-# safely inside a null graphics device.
+# safely inside `jaspNg::jasp_with_sandbox_guards`.
 .circ_compute_kde <- function(rad, n_grid = 180L) {
   rad <- as.numeric(rad)
   rad <- rad[is.finite(rad)]
-  if (length(rad) < 3L || .circ_is_zero_variance(rad)) {
-    return(NULL)
-  }
-  .circ_with_null_device({
+  if (length(rad) < 3L || .circ_is_zero_variance(rad)) return(NULL)
+  n_g <- as.integer(n_grid)
+  jaspNg::jasp_with_sandbox_guards({
     circ <- .circ_as_circular(rad)
-    bw <- tryCatch(
-      suppressWarnings(as.numeric(circular::bw.nrd.circular(circ))[1L]),
-      error = function(e) NA_real_
-    )
-    if (!is.finite(bw) || bw <= 0) {
-      bw <- 5.0
-    }
+    bw <- tryCatch(as.numeric(circular::bw.nrd.circular(circ))[1L], error = function(e) NA_real_)
+    if (!is.finite(bw) || bw <= 0) bw <- 5.0
     bw <- min(max(bw, 1.5), 100.0)
-    z_grid <- .circ_as_circular(seq(0, 2 * pi, length.out = as.integer(n_grid)))
+    theta <- seq(0, 2 * pi, length.out = n_g)
     dens <- tryCatch(
-      suppressWarnings(circular::density.circular(
-        circ,
-        z      = z_grid,
-        bw     = bw,
-        kernel = "vonmises"
-      )),
+      circular::density.circular(circ, z = .circ_as_circular(theta), bw = bw, kernel = "vonmises"),
       error = function(e) NULL
     )
     if (is.null(dens)) return(NULL)
     y <- as.numeric(dens$y)
-    if (length(y) != as.integer(n_grid) || !all(is.finite(y)) || max(y) <= 0) {
-      return(NULL)
-    }
-    list(
-      theta   = seq(0, 2 * pi, length.out = as.integer(n_grid)),
-      density = y,
-      bw      = bw
-    )
-  })
+    if (length(y) != n_g || !all(is.finite(y)) || max(y) <= 0) return(NULL)
+    list(theta = theta, density = y, bw = bw)
+  }, suppress_warnings = TRUE)
 }
 
 # Record a structured diagnostic + user-visible error callout on `report`.
@@ -227,16 +236,4 @@
     )
   }
   invisible(NULL)
-}
-
-# Normalize cell value for `report$table()` (keeps NULL as blank, NaN/Inf safe).
-.circ_cell <- function(val, is_int = FALSE) {
-  if (is.null(val) || length(val) == 0L) return(NULL)
-  v <- val[1L]
-  if (is.na(v) && !is.nan(v)) return(NULL)
-  if (isTRUE(is_int)) {
-    if (!is.finite(v)) return(as.numeric(v))
-    return(as.integer(round(v)))
-  }
-  as.numeric(v)
 }

@@ -12,16 +12,13 @@ License: GPL (>= 3)
 Encoding: UTF-8
 Imports:
     circular,
-    graphics,
-    grDevices,
     jaspGraphsNg,
     jaspNg,
-    jaspStatsNg,
-    stats,
-    utils
+    stats
 Suggests:
     jsonlite,
-    testthat
+    testthat,
+    utils
 Config/testthat/edition: 3
 Collate:
     'common.R'
@@ -32,5 +29,4 @@ Collate:
     'zzz.R'
 Remotes:
     RensDofferhoff/jaspNg,
-    RensDofferhoff/jaspGraphsNg,
-    RensDofferhoff/jaspStatsNg
+    RensDofferhoff/jaspGraphsNg
